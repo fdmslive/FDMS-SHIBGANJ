@@ -4174,6 +4174,10 @@
       CENTRAL_STOCK_RECEIVED: 'কেন্দ্রীয় স্টক গ্রহণ', STOCK_TRANSFER_OUT: 'স্টক ট্রান্সফার (ডিলারকে)',
       CENTRAL_STOCK_ADJUSTMENT: 'কেন্দ্রীয় স্টক সমন্বয়',
       FARMER_CARD_DISTRIBUTION: 'কৃষক কার্ড বিতরণ (বিয়োগ)',
+      // V13 — সার বরাদ্দ রিকোয়েস্ট (ডিলার → কৃষি অফিসারের অনুমোদন)
+      STOCK_REQUEST_APPROVED: 'বরাদ্দ রিকোয়েস্ট অনুমোদন (যোগ)',
+      DEALER_ARRIVAL_APPROVED: 'ডিলার পর্যায়ে সার আগমন (অনুমোদিত)',
+      DEALER_ARRIVAL_ADJUSTMENT: 'ডিলার আগমন সংশোধন',
     };
     // Signed KG effect of a ledger entry on the stock it belongs to. Adjustment
     // entries carry previousStock/newStock, so the sign comes from those (no
@@ -4182,6 +4186,7 @@
       const q = Number(e && e.quantity) || 0;
       if (!e) return 0;
       if (e.transactionType === 'DISTRIBUTION' || e.transactionType === 'STOCK_TRANSFER_OUT' || e.transactionType === 'FARMER_CARD_DISTRIBUTION') return -q;
+      if (e.transactionType === 'DEALER_ARRIVAL_ADJUSTMENT') { const sq = Number(e.signedQuantity); return isFinite(sq) ? sq : q; }
       if (e.transactionType === 'STOCK_ADJUSTMENT' || e.transactionType === 'CENTRAL_STOCK_ADJUSTMENT') {
         const p = Number(e.previousStock), n = Number(e.newStock);
         if (isFinite(p) && isFinite(n) && e.previousStock !== undefined && e.newStock !== undefined && e.previousStock !== null && e.newStock !== null) return n - p;
@@ -4191,7 +4196,7 @@
     }
     function ledgerQtyLabel(e) {
       const v = ledgerSignedQty(e);
-      if (e && (e.transactionType === 'STOCK_ADJUSTMENT' || e.transactionType === 'CENTRAL_STOCK_ADJUSTMENT')) return `${v >= 0 ? '+' : '−'}${kgFmt(Math.abs(v))} কেজি`;
+      if (e && (e.transactionType === 'STOCK_ADJUSTMENT' || e.transactionType === 'CENTRAL_STOCK_ADJUSTMENT' || e.transactionType === 'DEALER_ARRIVAL_ADJUSTMENT')) return `${v >= 0 ? '+' : '−'}${kgFmt(Math.abs(v))} কেজি`;
       return `${kgFmt(Number(e && e.quantity) || 0)} কেজি`;
     }
     function emptyStockRow() { return { received: 0, distributed: 0, available: 0 }; }
@@ -4600,6 +4605,7 @@
     // (function declarations are hoisted, so these initialisers can run here)
     state.audit = emptyAuditState();
     state.recon = emptyReconState();
+    state.sr = emptySrState(); // V13 সার বরাদ্দ রিকোয়েস্ট
     /* ---------------- distribution-history pagination state ----------------
        Distribution History (admin/UNO) and Dealer History read directly from
        Firebase, 20 records/page, using true server-side
@@ -6182,6 +6188,7 @@
       renderCurrentView();
     }
     async function loadAllData() {
+      srUnsubAll(); // V13: drop any request listener of the previous identity (login / act-as-dealer switch)
       state.loading = true; state.dbError = null; renderCurrentView();
       try {
         if (state.user.role === 'admin' || state.user.role === 'uno') {
@@ -6200,6 +6207,7 @@
           syncPublicDealerCount();
           await loadDashboardStats();
           subscribeAdminStock();
+          srSubscribePending(); // V13: live pending-approval list + sidebar badge
           state.distributions = [];
           state.duplicates = [];
           state.unos = [];
@@ -6284,7 +6292,7 @@
         state.dealers = []; state.unos = []; state.distributions = []; state.duplicates = []; state.systemLogs = []; state.farmerSearchResults = null;
         state.saaos = []; state.saaoDealers = []; state.saaoSelectedDealer = null; state.saaoStats = null;
         PII.codec = null; PII.enabled = false; PII.reportPrivJwk = null; state.distSettingsLoaded = false; PII.cache.clear(); // keys never stay in memory after sign-out
-        unsubscribeMyStock(); unsubscribeAdminStock(); unsubscribeDealerStockAdmin(); // tear down every live stock listener on sign-out
+        unsubscribeMyStock(); unsubscribeAdminStock(); unsubscribeDealerStockAdmin(); srUnsubAll(); // tear down every live stock/request listener on sign-out
         renderShell();
         return;
       }
@@ -6371,6 +6379,7 @@
       { id: 'addDealer', label: 'ডিলার যুক্ত করুন', icon: 'addDealer' },
       { id: 'dealerList', label: 'ডিলার তালিকা', icon: 'dealers' },
       { id: 'dealerStock', label: 'স্টক ব্যবস্থাপনা', icon: 'bag' },
+      { id: 'stockApprovals', label: 'সার বরাদ্দ অনুমোদন', icon: 'check' },
       { id: 'dealerAudit', label: 'ডিলার অডিট / প্রোফাইল', icon: 'reports' },
       { id: 'unoManagement', label: 'UNO ব্যবস্থাপনা', icon: 'uno' },
       { id: 'saaoManagement', label: 'উপসহকারী ব্যবস্থাপনা', icon: 'uno' },
@@ -6397,6 +6406,7 @@
       { id: 'dashboard', label: 'ড্যাশবোর্ড', icon: 'dashboard' },
       { id: 'dealerList', label: 'ডিলার তালিকা', icon: 'dealers' },
       { id: 'dealerStock', label: 'স্টক ব্যবস্থাপনা', icon: 'bag' },
+      { id: 'stockApprovals', label: 'সার বরাদ্দ অনুমোদন', icon: 'check' },
       { id: 'dealerAudit', label: 'ডিলার অডিট / প্রোফাইল', icon: 'reports' },
       { id: 'distributions', label: 'বিতরণ রেকর্ড', icon: 'distribute' },
       { id: 'duplicates', label: 'ডুপ্লিকেট চেষ্টা', icon: 'duplicate' },
@@ -6418,6 +6428,7 @@
       { id: 'fcDistribute', label: 'কৃষক কার্ডের সার বিতরণ', icon: 'distribute' },
       { id: 'history', label: 'বিতরণ ইতিহাস', icon: 'history' },
       { id: 'myStock', label: 'আমার স্টক', icon: 'bag' },
+      { id: 'stockRequests', label: 'সার বরাদ্দ রিকোয়েস্ট', icon: 'bag' },
       { id: 'farmerSearch', label: 'কৃষক অনুসন্ধান', icon: 'search' },
       { id: 'profile', label: 'প্রোফাইল', icon: 'profile' },
     ];
@@ -6447,7 +6458,7 @@
       const items = state.user.role === 'admin' ? ADMIN_NAV : state.user.role === 'uno' ? UNO_NAV : state.user.role === 'saao' ? SAAO_NAV : DEALER_NAV;
       document.getElementById('sidebar').innerHTML = items.map(it => `
     <div class="nav-item ${currentView === it.id ? 'active' : ''}" data-action="navigate" data-view="${it.id}">
-      ${ic(it.icon)}<span>${it.label}</span>
+      ${ic(it.icon)}<span>${it.label}</span>${it.id === 'stockApprovals' && srPendingCount() > 0 ? `<span class="badge badge-gold" style="margin-left:auto;padding:1px 8px;">${srPendingCount().toLocaleString('bn-BD')}</span>` : ''}
     </div>`).join('');
     }
     function navigateTo(view) {
@@ -6455,6 +6466,7 @@
       // subscribeDealerStockAdmin's comment) — tear it down the moment the admin
       // navigates to anything other than the Stock Management page itself.
       if ((currentView === 'dealerStock' || currentView === 'officeReport') && view !== 'dealerStock' && view !== 'officeReport') unsubscribeDealerStockAdmin();
+      if (currentView === 'stockRequests' && view !== 'stockRequests') srUnsubMine(); // V13: dealer's own-request listener is view-scoped
       currentView = view;
       state.filters = { union: '', dealer: '', fertilizer: '', dateFrom: '', dateTo: '', search: '' };
       state.farmerSearchResults = null;
@@ -6473,6 +6485,12 @@
       } else if ((view === 'dealerStock' || view === 'officeReport') && (state.user.role === 'admin' || state.user.role === 'uno')) {
         renderCurrentView();
         subscribeDealerStockAdmin(); // live for as long as this page stays open — see comment above subscribeDealerStockAdmin
+      } else if (view === 'stockRequests' && state.user.role === 'dealer') {
+        renderCurrentView();
+        srSubscribeMine(); // V13 — live while this page is open
+      } else if (view === 'stockApprovals' && (state.user.role === 'admin' || state.user.role === 'uno')) {
+        renderCurrentView();
+        srLoadAdminTab(); // pending tab is already live (srSubscribePending, started at login)
       } else if (view === 'myStock' && state.user.role === 'dealer') {
         renderCurrentView();
         // state.myStock itself is already kept live for the whole session by
@@ -6535,6 +6553,7 @@
           case 'addDealer': html = renderAddDealerForm(); break;
           case 'dealerList': html = renderDealerList(); break;
           case 'dealerStock': html = renderDealerStockDashboard(); break;
+          case 'stockApprovals': html = srRenderAdminPage(); break;
           case 'unoManagement': html = renderUnoManagement(); break;
           case 'saaoManagement': html = renderSaaoManagement(); break;
           case 'distributions': html = renderDistributionRecords(); break;
@@ -6563,6 +6582,7 @@
           case 'dashboard': html = renderAdminDashboard(); break;
           case 'dealerList': html = renderDealerList(); break;
           case 'dealerStock': html = renderDealerStockDashboard(); break;
+          case 'stockApprovals': html = srRenderAdminPage(); break;
           case 'distributions': html = renderDistributionRecords(); break;
           case 'duplicates': html = renderDuplicateLog(); break;
           case 'farmerSearch': html = renderFarmerSearch(); break;
@@ -6586,6 +6606,7 @@
           case 'fcDistribute': html = renderFcDistributePage(); break;
           case 'history': html = renderDealerHistory(); break;
           case 'myStock': html = renderMyStockDashboard(); break;
+          case 'stockRequests': html = srRenderDealerPage(); break;
           case 'farmerSearch': html = renderFarmerSearch(); break;
           case 'profile': html = renderDealerProfile(); break;
           default: html = renderDealerDashboard();
@@ -9128,6 +9149,7 @@
       });
       return `
     <div class="page-header"><h2>স্টক ব্যবস্থাপনা</h2><span class="muted">কেন্দ্রীয় স্টক ও প্রতিটি ডিলারের স্টক</span></div>
+    ${srPendingCount() ? `<div class="glass-card row-between" style="margin-bottom:14px;gap:8px;flex-wrap:wrap;"><div><b>${srPendingCount().toLocaleString('bn-BD')}</b> টি সার বরাদ্দ রিকোয়েস্ট অনুমোদনের অপেক্ষায়</div><button class="btn btn-primary btn-sm" data-action="sr-open-page" data-view="stockApprovals">অনুমোদন পেজে যান</button></div>` : ''}
     ${renderStockIntegrityWarning()}
     ${renderAdminStockSummary()}
     <div class="glass-card" style="margin-bottom:16px;">
@@ -9145,7 +9167,7 @@
     function renderMyStockDashboard() {
       const stock = state.myStock || {};
       return `
-    <div class="page-header"><h2>আমার স্টক</h2></div>
+    <div class="page-header"><h2>আমার স্টক</h2><button class="btn btn-primary btn-sm" data-action="sr-open-page" data-view="stockRequests">+ নতুন সার আগমন / বরাদ্দ রিকোয়েস্ট</button></div>
     <div class="glass-card" style="margin-bottom:16px;">
       ${state.myStockLoading ? `<div class="loading">তথ্য লোড হচ্ছে...</div>` : `<div class="table-wrap"><table class="data-table"><thead><tr><th>সার</th><th>গৃহীত</th><th>বিতরণকৃত</th><th>মজুদ আছে</th></tr></thead><tbody>${FERTILIZERS.map(f => {
         const row = normalizeStockRow(stock[f.v]);
@@ -9610,6 +9632,738 @@
       const body = document.getElementById('centralHistoryBody');
       if (body) body.innerHTML = html;
     }
+
+    /* ======================= V13 — সার বরাদ্দ রিকোয়েস্ট → কৃষি অফিসারের অনুমোদন =======================
+       Flow: সার আগমনের পর ডিলার নিজের প্যানেল থেকে সারভিত্তিক পরিমাণ লিখে রিকোয়েস্ট পাঠায়
+       (status 'pending')। Main Admin (উপজেলা কৃষি অফিসার) "সার বরাদ্দ অনুমোদন" পেজ থেকে
+       অনুমোদন দিলে অনুমোদিত পরিমাণ ডিলারের dealerStock-এ যুক্ত হয়। প্রতিটি রিকোয়েস্টই একটি
+       লেনদেন (refNo সহ) — ডিলার শুধু দেখতে ও CSV নিতে পারেন; Main Admin সংশোধন/মুছতে পারেন।
+
+       Schema (flat, indexed — see firebase_rules.json "stockRequests"):
+         stockRequests/{requestId} = {
+           requestId, refNo, dealerId, dealerName, union, arrivalDate (YYYY-MM-DD),
+           challanNo, note, items: { <fertilizer>: kg },             ← ডিলারের চাহিদা (অপরিবর্তনীয়)
+           status: 'pending' | 'approved' | 'rejected',
+           approvedItems: { <fertilizer>: kg }, source: 'direct' | 'central',
+           approvedAt, approvedBy, approvedByName, adminNote,
+           rejectedAt, rejectedBy, rejectedByName, rejectReason,
+           createdAt, createdBy, createdByName, updatedAt, version,
+           lock: { at, by } (transient — only while an admin action is in flight),
+           audit: { <pushId>: { action, at, by, byName, items?, before?, after?, note? } }
+         }
+       Stock effect (applied ONLY through srApplyStock — same helpers/invariants as the rest of
+       this file; adminStock: received − allocated = available, dealerStock: received − distributed = available):
+         source 'direct'  (default — সার সরাসরি ডিলারের কাছে এসেছে): adminStock received += q
+                           AND allocated += q (central available unchanged, upazila totals stay
+                           complete), dealer received += q, available += q.
+         source 'central' (কেন্দ্রীয় মজুদ থেকে বরাদ্দ): same as a normal transfer — central
+                           available must cover q.
+       Ledger (append-only, never edited): stockHistory/{dealerId} gets STOCK_REQUEST_APPROVED on
+       approval and STOCK_ADJUSTMENT (with previous/new stock) for every later edit or delete;
+       adminStockHistory gets DEALER_ARRIVAL_APPROVED / DEALER_ARRIVAL_ADJUSTMENT (direct) or
+       STOCK_TRANSFER_OUT / CENTRAL_STOCK_ADJUSTMENT (central). Every entry carries requestId + refNo.
+       Concurrency: every admin action first CLAIMS the record with a transaction (status/version
+       check + short lock) so two admin tabs can never approve/edit/delete the same request twice. */
+    const SR_STATUS = { pending: 'অপেক্ষমাণ', approved: 'অনুমোদিত', rejected: 'প্রত্যাখ্যাত' };
+    const SR_STATUS_BADGE = { pending: 'badge-gold', approved: 'badge-green', rejected: 'badge-red' };
+    const SR_SOURCE = { direct: 'সরাসরি আগমন (কেন্দ্রীয় গৃহীত ও বরাদ্দ উভয়ে যোগ)', central: 'কেন্দ্রীয় মজুদ থেকে বরাদ্দ' };
+    const SR_SOURCE_SHORT = { direct: 'সরাসরি আগমন', central: 'কেন্দ্রীয় মজুদ থেকে' };
+    const SR_AUDIT_LABEL = { CREATED: 'রিকোয়েস্ট পাঠানো হয়েছে', APPROVED: 'অনুমোদিত', REJECTED: 'প্রত্যাখ্যাত', EDITED: 'সংশোধিত', DELETED: 'মুছে ফেলা হয়েছে' };
+    const SR_LOCK_MS = 60000;
+    const SR_PAGE = 100;
+    const SR_MAX_KG = 100000000;
+    function emptySrState() {
+      return {
+        mine: [], mineLoading: false, mineError: null,
+        pending: [], pendingLoaded: false,
+        tab: 'pending', rows: [], loading: false, error: null, limit: 100, hasMore: false,
+        q: '', union: '', from: '', to: '',
+      };
+    }
+    function srRound(n) { return Math.round((Number(n) || 0) * 1000) / 1000; }
+    function srCleanItems(obj) {
+      const out = {};
+      FERTILIZERS.forEach(f => { const v = srRound(obj && obj[f.v]); if (v > 0) out[f.v] = v; });
+      return out;
+    }
+    function srTotal(items) { return srRound(Object.values(items || {}).reduce((s, v) => s + (Number(v) || 0), 0)); }
+    function srItemsHtml(items) {
+      const keys = FERTILIZERS.filter(f => Number(items && items[f.v]) > 0);
+      if (!keys.length) return '<span class="muted">-</span>';
+      return keys.map(f => `<div style="white-space:nowrap;">${esc(f.v)}: <b>${kgFmt(items[f.v])}</b> কেজি</div>`).join('');
+    }
+    function srRefNo(id, ms) { return `SR-${localDateStr(new Date(ms || Date.now())).replaceAll('-', '')}-${String(id || '').slice(-5).toUpperCase()}`; }
+    function srActorName() { return state.actingAsDealer && state.realAdminUser ? `${state.realAdminUser.name} (ডিলারের পক্ষে)` : (state.user ? state.user.name : ''); }
+    function srIsAdmin() { return !!(state.user && state.user.role === 'admin' && auth.currentUser && auth.currentUser.uid === MAIN_ADMIN_UID); }
+    function srSortDesc(rows) { return rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); }
+    function srFindRow(id) {
+      return (state.sr.rows || []).find(r => r.id === id) || (state.sr.pending || []).find(r => r.id === id) || (state.sr.mine || []).find(r => r.id === id) || null;
+    }
+
+    /* ---------- live listeners (cleaned up on every identity change — see loadAllData) ---------- */
+    let srPendingUnsub = null, srMineUnsub = null;
+    function srUnsubAll() {
+      if (srPendingUnsub) { try { srPendingUnsub(); } catch (e) { /* ignore */ } srPendingUnsub = null; }
+      if (srMineUnsub) { try { srMineUnsub(); } catch (e) { /* ignore */ } srMineUnsub = null; }
+      state.sr = emptySrState();
+    }
+    // Admin/UNO: pending requests are few at any moment — kept live for the session so the
+    // sidebar badge and the "অপেক্ষমাণ" tab update the instant a dealer submits.
+    function srSubscribePending() {
+      if (srPendingUnsub) { try { srPendingUnsub(); } catch (e) { /* ignore */ } srPendingUnsub = null; }
+      if (!state.user || (state.user.role !== 'admin' && state.user.role !== 'uno')) return;
+      srPendingUnsub = onValue(query(ref(db, 'stockRequests'), orderByChild('status'), equalTo('pending')), (snap) => {
+        state.sr.pending = srSortDesc(snapToOrderedArray(snap));
+        state.sr.pendingLoaded = true;
+        if (!state.user) return;
+        renderSidebar();
+        if (currentView === 'stockApprovals') { const tb = document.getElementById('srTabPending'); if (tb) tb.textContent = `অপেক্ষমাণ (${srPendingCount().toLocaleString('bn-BD')})`; if (state.sr.tab === 'pending') srRefreshAdminTable(false); }
+      }, () => { state.sr.pendingLoaded = true; });
+    }
+    // Dealer: own requests only (dealerId index + equalTo — the only query the Rules allow a dealer).
+    function srSubscribeMine() {
+      if (srMineUnsub) { try { srMineUnsub(); } catch (e) { /* ignore */ } srMineUnsub = null; }
+      if (!state.user || state.user.role !== 'dealer') return;
+      state.sr.mineLoading = true; state.sr.mineError = null;
+      const uid = state.user.id;
+      srMineUnsub = onValue(query(ref(db, 'stockRequests'), orderByChild('dealerId'), equalTo(uid)), (snap) => {
+        if (!state.user || state.user.id !== uid) return;
+        state.sr.mine = srSortDesc(snapToOrderedArray(snap));
+        state.sr.mineLoading = false;
+        if (currentView === 'stockRequests') { const box = document.getElementById('srMineBox'); if (box) box.innerHTML = srRenderMineTable(); else renderCurrentView(); }
+      }, (e) => {
+        state.sr.mineLoading = false;
+        state.sr.mineError = (e && e.message) || 'রিকোয়েস্ট লোড করা যায়নি — নেটওয়ার্ক বা Firebase Rules চেক করুন';
+        if (currentView === 'stockRequests') renderCurrentView();
+      });
+    }
+    function srUnsubMine() { if (srMineUnsub) { try { srMineUnsub(); } catch (e) { /* ignore */ } srMineUnsub = null; } }
+    function srPendingCount() { return (state.sr && state.sr.pending) ? state.sr.pending.length : 0; }
+
+    /* ---------- dealer page ---------- */
+    function srRenderDealerPage() {
+      const stock = state.myStock || {};
+      return `
+    <div class="page-header"><h2>সার বরাদ্দ রিকোয়েস্ট</h2><span class="muted">নতুন সার আগমনের পর পরিমাণ লিখে উপজেলা কৃষি অফিসারের অনুমোদনের জন্য পাঠান</span></div>
+    <div class="glass-card" style="margin-bottom:16px;">
+      <h3 style="margin-bottom:6px;">নতুন রিকোয়েস্ট</h3>
+      <p class="muted" style="margin:0 0 12px;">যে সার এসেছে শুধু সেগুলোর পরিমাণ (কেজি) লিখুন — বাকি ঘর খালি রাখুন। অনুমোদনের পরই পরিমাণটি আপনার স্টকে যোগ হবে। পাঠানোর পর রিকোয়েস্ট আর পরিবর্তন করা যায় না — ভুল হলে উপজেলা কৃষি অফিসে যোগাযোগ করুন।</p>
+      <form id="srCreateForm" autocomplete="off">
+        <div class="form-grid cols-2">
+          <div class="field"><label>সার আগমনের তারিখ</label><input type="date" name="arrivalDate" value="${todayStr()}" max="${todayStr()}" required></div>
+          <div class="field"><label>চালান / মেমো নং (ঐচ্ছিক)</label><input type="text" name="challanNo" maxlength="100" placeholder="যেমন: BCIC-1234"></div>
+        </div>
+        <div class="form-grid cols-2">
+          ${FERTILIZERS.map((f, i) => { const s = normalizeStockRow(stock[f.v]); return `<div class="field"><label>${esc(f.l)} — পরিমাণ (কেজি)</label><input type="number" name="qty_${i}" min="0" step="0.5" inputmode="decimal" placeholder="০"><p class="muted" style="margin:4px 0 0;font-size:11.5px;">বর্তমান মজুদ: ${kgFmt(s.available)} কেজি</p></div>`; }).join('')}
+        </div>
+        <div class="field"><label>মন্তব্য (ঐচ্ছিক)</label><input type="text" name="note" maxlength="500" placeholder="যেমন: ডিসেম্বর মাসের বরাদ্দ, ট্রাক নং..."></div>
+        <div id="srCreateTotal" class="muted" style="margin:-4px 0 12px;"></div>
+        <button type="submit" class="btn btn-primary" id="srCreateBtn" style="width:100%;">রিকোয়েস্ট পাঠান</button>
+      </form>
+    </div>
+    <div class="glass-card">
+      <div class="row-between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+        <h3>আমার রিকোয়েস্ট ও লেনদেন</h3>
+        <button class="btn btn-outline btn-sm" data-action="sr-export-mine">${ic('export', 'icon-sm')} CSV ডাউনলোড</button>
+      </div>
+      <div id="srMineBox">${srRenderMineTable()}</div>
+    </div>`;
+    }
+    function srRenderMineTable() {
+      const s = state.sr;
+      if (s.mineLoading && !s.mine.length) return `<div class="loading">তথ্য লোড হচ্ছে...</div>`;
+      if (s.mineError) return `<div class="db-error"><strong>সংযোগ সমস্যা</strong><br>${esc(s.mineError)}</div>`;
+      if (!s.mine.length) return emptyState('এখনো কোনো রিকোয়েস্ট পাঠানো হয়নি।');
+      const pend = s.mine.filter(r => r.status === 'pending').length;
+      return `${pend ? `<p class="muted" style="margin:0 0 8px;">অনুমোদনের অপেক্ষায়: <b>${pend.toLocaleString('bn-BD')}</b> টি</p>` : ''}
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>রেফারেন্স</th><th>আগমনের তারিখ</th><th>চাহিদা</th><th>অনুমোদিত</th><th>অবস্থা</th><th>সিদ্ধান্ত</th><th></th></tr></thead><tbody>
+      ${s.mine.map(r => `<tr>
+        <td><b>${esc(r.refNo || '-')}</b><div class="muted" style="font-size:11.5px;">${r.createdAt ? new Date(r.createdAt).toLocaleString('bn-BD') : ''}</div></td>
+        <td>${ddmmyyyy(r.arrivalDate)}${r.challanNo ? `<div class="muted" style="font-size:11.5px;">চালান: ${esc(r.challanNo)}</div>` : ''}</td>
+        <td>${srItemsHtml(r.items)}</td>
+        <td>${r.status === 'approved' ? srItemsHtml(r.approvedItems) : '<span class="muted">-</span>'}</td>
+        <td><span class="badge ${SR_STATUS_BADGE[r.status] || 'badge-gray'}">${esc(SR_STATUS[r.status] || r.status || '-')}</span></td>
+        <td style="font-size:12.5px;">${r.status === 'approved' ? `${esc(r.approvedByName || '')}<div class="muted">${r.approvedAt ? new Date(r.approvedAt).toLocaleString('bn-BD') : ''}</div>${r.adminNote ? `<div>${esc(r.adminNote)}</div>` : ''}` : r.status === 'rejected' ? `<div style="color:var(--danger);">${esc(r.rejectReason || '')}</div><div class="muted">${r.rejectedAt ? new Date(r.rejectedAt).toLocaleString('bn-BD') : ''}</div>` : '<span class="muted">অপেক্ষমাণ</span>'}</td>
+        <td><button class="btn btn-outline btn-sm" data-action="sr-view" data-id="${esc(r.id)}">বিস্তারিত</button></td>
+      </tr>`).join('')}
+      </tbody></table></div>`;
+    }
+    function srReadQtyInputs(form, prefix) {
+      const items = {}; let bad = null;
+      FERTILIZERS.forEach((f, i) => {
+        const el = form.elements.namedItem(`${prefix}${i}`);
+        const raw = el ? String(el.value || '').trim() : '';
+        if (!raw) return;
+        const v = parseFloat(normalizeBanglaDigits(raw));
+        if (!isFinite(v) || v < 0 || v > SR_MAX_KG) { bad = f.v; return; }
+        if (v > 0) items[f.v] = srRound(v);
+      });
+      return { items, bad };
+    }
+    function srUpdateCreateTotal(form) {
+      const box = document.getElementById('srCreateTotal');
+      if (!box || !form) return;
+      const { items } = srReadQtyInputs(form, 'qty_');
+      const t = srTotal(items);
+      box.innerHTML = t > 0 ? `মোট: <b>${kgFmt(t)}</b> কেজি (${Object.keys(items).length.toLocaleString('bn-BD')} প্রকার সার)` : '';
+    }
+    async function srHandleCreate(form) {
+      if (isSubmitting) return;
+      if (!state.user || state.user.role !== 'dealer') { showToast('শুধু ডিলার রিকোয়েস্ট পাঠাতে পারেন', 'error'); return; }
+      if (state.user.status === 'inactive') { showToast('আপনার অ্যাকাউন্ট নিষ্ক্রিয় — রিকোয়েস্ট পাঠানো যাবে না', 'error'); return; }
+      const arrivalDate = form.arrivalDate.value;
+      const challanNo = (form.challanNo.value || '').trim().slice(0, 100);
+      const note = (form.note.value || '').trim().slice(0, 500);
+      const { items, bad } = srReadQtyInputs(form, 'qty_');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(arrivalDate || '') || arrivalDate > todayStr()) { showToast('সঠিক আগমনের তারিখ দিন (ভবিষ্যৎ নয়)', 'error'); return; }
+      if (bad) { showToast(`${bad}: সঠিক পরিমাণ দিন`, 'error'); return; }
+      if (!Object.keys(items).length) { showToast('অন্তত একটি সারের পরিমাণ (০ এর বেশি) লিখুন', 'error'); return; }
+      isSubmitting = true;
+      const btn = document.getElementById('srCreateBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'পাঠানো হচ্ছে...'; }
+      try {
+        const r = push(ref(db, 'stockRequests'));
+        const id = r.key, now = Date.now(), byUid = auth.currentUser.uid;
+        const auditKey = push(ref(db, `stockRequests/${id}/audit`)).key;
+        const rec = {
+          requestId: id, refNo: srRefNo(id, now), dealerId: state.user.id, dealerName: state.user.name || '', union: state.user.union || '',
+          arrivalDate, challanNo, note, items, status: 'pending',
+          createdAt: now, createdBy: byUid, createdByName: srActorName(), updatedAt: now, version: 1,
+          audit: { [auditKey]: { action: 'CREATED', at: now, by: byUid, byName: srActorName(), items } },
+        };
+        await set(r, rec);
+        showToast(`রিকোয়েস্ট পাঠানো হয়েছে — রেফারেন্স ${rec.refNo}। অনুমোদনের পর স্টকে যোগ হবে।`, 'success');
+        writeSystemLog('data_entry', 'stock_request_created', `${rec.refNo} | ${state.user.name} | ${Object.entries(items).map(([k, v]) => `${k} ${v}`).join(', ')} কেজি`);
+        form.reset();
+        if (form.arrivalDate) form.arrivalDate.value = todayStr();
+        srUpdateCreateTotal(form);
+      } catch (e) {
+        showToast('রিকোয়েস্ট পাঠানো যায়নি: ' + ((e && e.code === 'PERMISSION_DENIED') || /permission/i.test((e && e.message) || '') ? 'অনুমতি নেই — অ্যাকাউন্ট সক্রিয় কিনা ও Firebase Rules আপডেট হয়েছে কিনা দেখুন' : ((e && e.message) || '')), 'error');
+        writeSystemLog('error', 'stock_request_create_failed', (e && e.message) || 'unknown');
+      } finally {
+        isSubmitting = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'রিকোয়েস্ট পাঠান'; }
+      }
+    }
+
+    /* ---------- admin / UNO page ---------- */
+    async function srLoadAdminTab() {
+      const s = state.sr;
+      if (s.tab === 'pending') { s.loading = false; s.error = null; srRefreshAdminTable(true); return; }
+      s.loading = true; s.error = null; srRefreshAdminTable(true);
+      try {
+        const lim = s.limit + 1;
+        const q = s.tab === 'all'
+          ? query(ref(db, 'stockRequests'), orderByKey(), limitToLast(lim))
+          : query(ref(db, 'stockRequests'), orderByChild('status'), equalTo(s.tab), limitToLast(lim));
+        const rows = srSortDesc(snapToOrderedArray(await get(q)));
+        s.hasMore = rows.length > s.limit;
+        s.rows = rows.slice(0, s.limit);
+      } catch (e) {
+        s.rows = []; s.hasMore = false;
+        s.error = (e && e.message) || 'তথ্য লোড করা যায়নি';
+      }
+      s.loading = false;
+      srRefreshAdminTable(true);
+    }
+    function srAdminSourceRows() { return state.sr.tab === 'pending' ? (state.sr.pending || []) : (state.sr.rows || []); }
+    function srAdminFiltered() {
+      const s = state.sr; const q = (s.q || '').trim().toLowerCase();
+      return srAdminSourceRows().filter(r => {
+        if (s.union && r.union !== s.union) return false;
+        if (s.from && String(r.arrivalDate || '') < s.from) return false;
+        if (s.to && String(r.arrivalDate || '') > s.to) return false;
+        if (q && !(`${r.dealerName || ''} ${r.refNo || ''} ${r.challanNo || ''}`.toLowerCase().includes(q))) return false;
+        return true;
+      });
+    }
+    function srRenderAdminPage() {
+      const s = state.sr;
+      const tabs = [['pending', `অপেক্ষমাণ (${srPendingCount().toLocaleString('bn-BD')})`], ['approved', 'অনুমোদিত'], ['rejected', 'প্রত্যাখ্যাত'], ['all', 'সব লেনদেন']];
+      return `
+    <div class="page-header"><h2>সার বরাদ্দ অনুমোদন</h2><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-outline btn-sm" data-action="sr-reload">↻ রিফ্রেশ</button><button class="btn btn-outline btn-sm" data-action="sr-export-admin">${ic('export', 'icon-sm')} CSV (তালিকা)</button></div></div>
+    <p class="muted" style="margin:-6px 0 12px;">ডিলারের পাঠানো সার আগমন/বরাদ্দ রিকোয়েস্ট। অনুমোদন দিলে অনুমোদিত পরিমাণ ডিলারের স্টকে যোগ হয় ও স্টক হিস্টোরিতে লেনদেন হিসেবে থাকে।${srIsAdmin() ? '' : ' (আপনি শুধু দেখতে ও CSV নিতে পারবেন — অনুমোদন/সংশোধন শুধু Main Admin-এর।)'}</p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">${tabs.map(([k, l]) => `<button class="btn btn-sm ${s.tab === k ? 'btn-primary' : 'btn-outline'}" data-action="sr-tab" data-tab="${k}"${k === 'pending' ? ' id="srTabPending"' : ''}>${l}</button>`).join('')}</div>
+    <div class="glass-card filter-bar">
+      <div class="field"><label>খুঁজুন (ডিলার/রেফারেন্স/চালান)</label><input type="search" data-sr-filter="q" value="${esc(s.q)}" placeholder="নাম বা SR-..."></div>
+      <div class="field"><label>ইউনিয়ন</label><select data-sr-filter="union"><option value="">সকল</option>${UNIONS.map(u => `<option value="${esc(u)}" ${s.union === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div>
+      <div class="field"><label>আগমন — থেকে</label><input type="date" data-sr-filter="from" value="${esc(s.from)}"></div>
+      <div class="field"><label>আগমন — পর্যন্ত</label><input type="date" data-sr-filter="to" value="${esc(s.to)}"></div>
+      <div class="field"><button class="btn btn-outline" type="button" data-action="sr-clear-filters" style="width:100%;">ফিল্টার মুছুন</button></div>
+    </div>
+    <div class="glass-card" id="srAdminTable">${srRenderAdminTable()}</div>`;
+    }
+    function srRefreshAdminTable(alsoTabs) {
+      if (currentView !== 'stockApprovals') return;
+      if (alsoTabs) { renderCurrentView(); return; }
+      const box = document.getElementById('srAdminTable');
+      if (box) box.innerHTML = srRenderAdminTable(); else renderCurrentView();
+    }
+    function srRenderAdminTable() {
+      const s = state.sr;
+      if (s.tab === 'pending' && !s.pendingLoaded) return `<div class="loading">তথ্য লোড হচ্ছে...</div>`;
+      if (s.loading) return `<div class="loading">তথ্য লোড হচ্ছে...</div>`;
+      if (s.error) return `<div class="db-error"><strong>সংযোগ সমস্যা</strong><br>${esc(s.error)}</div>`;
+      const rows = srAdminFiltered();
+      const admin = srIsAdmin();
+      if (!rows.length) return emptyState(s.tab === 'pending' ? 'কোনো অপেক্ষমাণ রিকোয়েস্ট নেই।' : 'কোনো রিকোয়েস্ট পাওয়া যায়নি।');
+      const totalReq = {}, totalApp = {};
+      rows.forEach(r => { Object.entries(r.items || {}).forEach(([k, v]) => { totalReq[k] = (totalReq[k] || 0) + (Number(v) || 0); }); if (r.status === 'approved') Object.entries(r.approvedItems || {}).forEach(([k, v]) => { totalApp[k] = (totalApp[k] || 0) + (Number(v) || 0); }); });
+      return `<p class="muted" style="margin:0 0 8px;">দেখানো হচ্ছে: <b>${rows.length.toLocaleString('bn-BD')}</b> টি · মোট চাহিদা: ${FERTILIZERS.filter(f => totalReq[f.v]).map(f => `${esc(f.v)} ${kgFmt(totalReq[f.v])}`).join(', ') || '-'} কেজি${Object.keys(totalApp).length ? ` · মোট অনুমোদিত: ${FERTILIZERS.filter(f => totalApp[f.v]).map(f => `${esc(f.v)} ${kgFmt(totalApp[f.v])}`).join(', ')} কেজি` : ''}</p>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>রেফারেন্স</th><th>ডিলার</th><th>আগমনের তারিখ</th><th>চাহিদা</th><th>অনুমোদিত</th><th>অবস্থা</th><th>অ্যাকশন</th></tr></thead><tbody>
+      ${rows.map(r => `<tr>
+        <td><b>${esc(r.refNo || '-')}</b><div class="muted" style="font-size:11.5px;">${r.createdAt ? new Date(r.createdAt).toLocaleString('bn-BD') : ''}</div></td>
+        <td>${esc(r.dealerName || '-')}<div class="muted" style="font-size:11.5px;">${esc(r.union || '')}</div></td>
+        <td>${ddmmyyyy(r.arrivalDate)}${r.challanNo ? `<div class="muted" style="font-size:11.5px;">চালান: ${esc(r.challanNo)}</div>` : ''}</td>
+        <td>${srItemsHtml(r.items)}</td>
+        <td>${r.status === 'approved' ? `${srItemsHtml(r.approvedItems)}<div class="muted" style="font-size:11px;">${esc(SR_SOURCE_SHORT[r.source] || '')}</div>` : '<span class="muted">-</span>'}</td>
+        <td><span class="badge ${SR_STATUS_BADGE[r.status] || 'badge-gray'}">${esc(SR_STATUS[r.status] || r.status || '-')}</span>${r.status === 'rejected' && r.rejectReason ? `<div style="font-size:11.5px;color:var(--danger);">${esc(r.rejectReason)}</div>` : ''}</td>
+        <td><div style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" data-action="sr-view" data-id="${esc(r.id)}">বিস্তারিত</button>
+          ${admin && r.status === 'pending' ? `<button class="btn btn-primary btn-sm" data-action="sr-approve" data-id="${esc(r.id)}">অনুমোদন</button><button class="btn btn-outline btn-sm" data-action="sr-reject" data-id="${esc(r.id)}">প্রত্যাখ্যান</button>` : ''}
+          ${admin && r.status !== 'rejected' ? `<button class="btn btn-outline btn-sm" data-action="sr-edit" data-id="${esc(r.id)}">সংশোধন</button>` : ''}
+          ${admin ? `<button class="btn btn-danger btn-sm" data-action="sr-delete" data-id="${esc(r.id)}">মুছুন</button>` : ''}
+        </div></td>
+      </tr>`).join('')}
+      </tbody></table></div>
+      ${s.tab !== 'pending' && s.hasMore ? `<div style="text-align:center;margin-top:12px;"><button class="btn btn-outline btn-sm" data-action="sr-load-more">আরও ${SR_PAGE.toLocaleString('bn-BD')}টি দেখুন</button></div>` : ''}`;
+    }
+
+    /* ---------- details modal (everyone, read-only) ---------- */
+    function srOpenDetails(id) {
+      const r = srFindRow(id);
+      if (!r) { showToast('রিকোয়েস্ট পাওয়া যায়নি — রিফ্রেশ করুন', 'error'); return; }
+      const audit = Object.values(r.audit || {}).sort((a, b) => (a.at || 0) - (b.at || 0));
+      const row = (k, v) => `<tr><td class="muted" style="width:38%;">${k}</td><td>${v}</td></tr>`;
+      openModal(`
+    <h3>বরাদ্দ রিকোয়েস্ট — ${esc(r.refNo || '')}</h3>
+    <div class="table-wrap"><table class="mini-table"><tbody>
+      ${row('ডিলার', `${esc(r.dealerName || '-')} (${esc(r.union || '')})`)}
+      ${row('অবস্থা', `<span class="badge ${SR_STATUS_BADGE[r.status] || 'badge-gray'}">${esc(SR_STATUS[r.status] || r.status)}</span>`)}
+      ${row('আগমনের তারিখ', ddmmyyyy(r.arrivalDate))}
+      ${row('চালান / মেমো নং', dashIfEmpty(r.challanNo))}
+      ${row('ডিলারের চাহিদা', srItemsHtml(r.items))}
+      ${r.status === 'approved' ? row('অনুমোদিত পরিমাণ', srItemsHtml(r.approvedItems)) + row('উৎস', esc(SR_SOURCE[r.source] || '-')) + row('অনুমোদনকারী', `${esc(r.approvedByName || '-')} · ${r.approvedAt ? new Date(r.approvedAt).toLocaleString('bn-BD') : ''}`) : ''}
+      ${r.status === 'rejected' ? row('প্রত্যাখ্যানের কারণ', esc(r.rejectReason || '-')) + row('সিদ্ধান্তকারী', `${esc(r.rejectedByName || '-')} · ${r.rejectedAt ? new Date(r.rejectedAt).toLocaleString('bn-BD') : ''}`) : ''}
+      ${row('ডিলারের মন্তব্য', dashIfEmpty(r.note))}
+      ${row('অফিসের মন্তব্য', dashIfEmpty(r.adminNote))}
+      ${row('রিকোয়েস্টের সময়', r.createdAt ? new Date(r.createdAt).toLocaleString('bn-BD') : '-')}
+    </tbody></table></div>
+    <h4 style="margin:14px 0 6px;">লেনদেনের ইতিহাস</h4>
+    ${audit.length ? `<div class="table-wrap"><table class="mini-table"><thead><tr><th>সময়</th><th>কাজ</th><th>যিনি</th><th>বিবরণ</th></tr></thead><tbody>${audit.map(a => `<tr><td style="white-space:nowrap;">${a.at ? new Date(a.at).toLocaleString('bn-BD') : '-'}</td><td>${esc(SR_AUDIT_LABEL[a.action] || a.action)}</td><td>${esc(a.byName || '-')}</td><td style="font-size:12px;">${a.before ? `আগে: ${srItemsHtml(a.before)}` : ''}${a.after ? `পরে: ${srItemsHtml(a.after)}` : ''}${!a.before && !a.after && a.items ? srItemsHtml(a.items) : ''}${a.source ? `<div class="muted">${esc(SR_SOURCE_SHORT[a.source] || a.source)}</div>` : ''}${a.note ? `<div>${esc(a.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : emptyState('ইতিহাস নেই।')}
+    <p class="muted" style="margin-top:10px;font-size:12px;">স্টকের প্রতিটি পরিবর্তন ডিলারের "স্টক লেনদেনের ইতিহাস"-এ এই রেফারেন্সসহ সংরক্ষিত থাকে।</p>`);
+      document.getElementById('modalBox').classList.add('wide');
+    }
+
+    /* ---------- core: claim → stock → finalize ---------- */
+    // Claims the record for one admin action. `check(rec)` returns an error string to abort.
+    async function srClaim(id, check) {
+      let err = null;
+      const tx = await runStockTransactionWithCacheWarmup(ref(db, `stockRequests/${id}`), (cur) => {
+        err = null;
+        if (!cur) { err = 'রিকোয়েস্টটি পাওয়া যায়নি (হয়তো মুছে ফেলা হয়েছে) — রিফ্রেশ করুন'; return undefined; }
+        if (cur.lock && Date.now() - (Number(cur.lock.at) || 0) < SR_LOCK_MS) { err = 'এই রিকোয়েস্টে এই মুহূর্তে অন্য একটি কাজ চলছে — এক মিনিট পর আবার চেষ্টা করুন'; return undefined; }
+        const e = check(cur); if (e) { err = e; return undefined; }
+        cur.lock = { at: Date.now(), by: auth.currentUser.uid };
+        return cur;
+      });
+      if (!tx.committed) throw new Error(err || 'রিকোয়েস্ট লক করা যায়নি — আবার চেষ্টা করুন');
+      return tx.snapshot.val();
+    }
+    async function srReleaseLock(id) { try { await update(ref(db, `stockRequests/${id}`), { lock: null }); } catch (e) { /* lock auto-expires after SR_LOCK_MS */ } }
+    async function srRetry(fn, tries) {
+      let last;
+      for (let i = 0; i < (tries || 3); i++) { try { return await fn(); } catch (e) { last = e; await new Promise(r => setTimeout(r, 400 * (i + 1))); } }
+      throw last;
+    }
+    // ONE central row, one transaction. Returns { before, after } of central available.
+    async function srCentralTx(fertilizer, delta, source, force) {
+      let before = 0, after = 0, short = null;
+      const tx = await runStockTransactionWithCacheWarmup(ref(db, `adminStock/${fertilizer}`), (current) => {
+        short = null;
+        const c = normalizeAdminStockRow(current);
+        before = c.available;
+        if (source === 'direct') {
+          // upazila total received AND allocated move together — central available unchanged
+          if (delta < 0 && !force && (-delta > c.allocated + 1e-9 || -delta > c.received + 1e-9)) { short = `কেন্দ্রীয় হিসাবে ${fertilizerLabel(fertilizer)}-এর বরাদ্দ মাত্র ${kgFmt(c.allocated)} কেজি — এত কমানো যাবে না`; return undefined; }
+          const allocated = Math.max(0, srRound(c.allocated + delta));
+          after = c.available;
+          return { received: srRound(allocated + c.available), allocated, available: c.available };
+        }
+        // 'central' — kg leaves (delta>0) or returns to (delta<0) the central pool
+        if (delta > 0 && !force && delta > c.available + 1e-9) { short = `কেন্দ্রীয় মজুদে ${fertilizerLabel(fertilizer)} অপর্যাপ্ত — উপলব্ধ ${kgFmt(c.available)} কেজি, প্রয়োজন ${kgFmt(delta)} কেজি`; return undefined; }
+        const available = srRound(c.available - delta);
+        if (available < 0) { short = `কেন্দ্রীয় মজুদ ঋণাত্মক হয়ে যাবে (${fertilizerLabel(fertilizer)})`; return undefined; }
+        const allocated = Math.max(0, srRound(c.allocated + delta));
+        after = available;
+        return { received: srRound(allocated + available), allocated, available };
+      });
+      if (!tx.committed) { const e = new Error(short || 'কেন্দ্রীয় স্টক আপডেট করা যায়নি'); e.code = 'SR_CENTRAL'; throw e; }
+      return { before, after };
+    }
+    // Applies signed kg deltas {fertilizer: ±kg} for ONE request: central rows first (checked,
+    // rolled back on any later failure), then the WHOLE dealerStock/{dealerId} node in ONE
+    // transaction (all-or-nothing across fertilizers; a decrease can never exceed what the
+    // dealer still holds — kg already distributed to farmers can never be taken back here).
+    async function srApplyStock(dealerId, deltas, source) {
+      const ferts = Object.keys(deltas).filter(f => Math.abs(deltas[f]) > 1e-9);
+      const central = {}, dealer = {}, applied = [];
+      try {
+        for (const f of ferts) { central[f] = await srCentralTx(f, deltas[f], source, false); applied.push(f); }
+      } catch (e) {
+        for (const f of applied.reverse()) { try { await srCentralTx(f, -deltas[f], source, true); } catch (x) { writeSystemLog('error', 'stock_request_rollback_failed', `adminStock/${f} ${-deltas[f]} | ${(x && x.message) || ''}`); } }
+        throw e;
+      }
+      let short = null;
+      try {
+        const tx = await runStockTransactionWithCacheWarmup(ref(db, `dealerStock/${dealerId}`), (current) => {
+          short = null;
+          const node = healStockNode(Object.assign({}, current || {}));
+          for (const f of ferts) {
+            const row = normalizeStockRow(node[f]);
+            if (deltas[f] < 0 && -deltas[f] > row.available + 1e-9) { short = `ডিলারের ${fertilizerLabel(f)} মজুদ মাত্র ${kgFmt(row.available)} কেজি (বাকিটা ইতিমধ্যে বিতরণ হয়েছে) — ${kgFmt(-deltas[f])} কেজি কমানো যাবে না`; return undefined; }
+          }
+          for (const f of ferts) {
+            const row = normalizeStockRow(node[f]);
+            dealer[f] = { before: row.available, after: srRound(row.available + deltas[f]) };
+            node[f] = { received: srRound(row.received + deltas[f]), distributed: row.distributed, available: dealer[f].after };
+          }
+          return node;
+        });
+        if (!tx.committed) throw new Error(short || 'ডিলারের স্টক আপডেট করা যায়নি');
+      } catch (e) {
+        for (const f of ferts.slice().reverse()) { try { await srCentralTx(f, -deltas[f], source, true); } catch (x) { writeSystemLog('error', 'stock_request_rollback_failed', `adminStock/${f} ${-deltas[f]} | ${(x && x.message) || ''}`); } }
+        throw e;
+      }
+      return { ferts, central, dealer };
+    }
+    // Best-effort, append-only ledger entries (one multi-path write). The stock change has
+    // already committed; a failure here is logged, never rolled back.
+    async function srWriteLedger(rec, applied, deltas, source, kind, note) {
+      const now = Date.now(), date = todayStr();
+      const by = { addedBy: auth.currentUser.uid, addedByName: state.user.name, createdAt: now };
+      const base = { requestId: rec.requestId || rec.id, refNo: rec.refNo || '', dealerId: rec.dealerId, dealerName: rec.dealerName || '', date };
+      const multi = {};
+      applied.ferts.forEach(f => {
+        const d = deltas[f], q = Math.abs(d), dl = applied.dealer[f], cl = applied.central[f];
+        const hid = push(ref(db, `stockHistory/${rec.dealerId}`)).key;
+        multi[`stockHistory/${rec.dealerId}/${hid}`] = { ...base, ...by, fertilizer: f, quantity: q, previousStock: dl.before, newStock: dl.after, note,
+          transactionType: kind === 'APPROVED' ? 'STOCK_REQUEST_APPROVED' : 'STOCK_ADJUSTMENT' };
+        const aid = push(ref(db, 'adminStockHistory')).key;
+        multi[`adminStockHistory/${aid}`] = { ...base, ...by, fertilizer: f, quantity: q, previousStock: cl.before, newStock: cl.after, note,
+          transactionType: source === 'direct' ? (kind === 'APPROVED' ? 'DEALER_ARRIVAL_APPROVED' : 'DEALER_ARRIVAL_ADJUSTMENT') : (kind === 'APPROVED' ? 'STOCK_TRANSFER_OUT' : 'CENTRAL_STOCK_ADJUSTMENT'),
+          ...(source === 'direct' ? { signedQuantity: srRound(d) } : {}) };
+      });
+      try { if (Object.keys(multi).length) await update(ref(db), multi); }
+      catch (e) { writeSystemLog('error', 'stock_request_ledger_failed', `${rec.refNo} | ${(e && e.message) || 'unknown'}`); }
+    }
+    function srAuditEntry(id, entry) {
+      const k = push(ref(db, `stockRequests/${id}/audit`)).key;
+      return { [`audit/${k}`]: { at: Date.now(), by: auth.currentUser.uid, byName: state.user.name, ...entry } };
+    }
+    function srDeltaText(deltas) { return Object.entries(deltas).filter(([, v]) => Math.abs(v) > 1e-9).map(([k, v]) => `${k} ${v > 0 ? '+' : '−'}${kgFmt(Math.abs(v))}`).join(', '); }
+    // Finalize the record after stock committed; if that keeps failing, undo the stock so
+    // the record (still pending/unchanged) and the stock never disagree.
+    async function srFinalizeOrUndo(id, rec, changes, applied, deltas, source) {
+      try { await srRetry(() => update(ref(db, `stockRequests/${id}`), { ...changes, lock: null }), 3); }
+      catch (e) {
+        if (applied) {
+          const inv = {}; Object.keys(deltas).forEach(f => { inv[f] = -deltas[f]; });
+          try { await srApplyStock(rec.dealerId, inv, source); }
+          catch (x) { writeSystemLog('error', 'stock_request_undo_failed', `${rec.refNo} | ${srDeltaText(inv)} | ${(x && x.message) || ''}`); throw new Error('রিকোয়েস্ট আপডেট ব্যর্থ এবং স্টক ফেরানো যায়নি — সিস্টেম লগ দেখে "± সমন্বয়" দিয়ে ঠিক করুন'); }
+        }
+        await srReleaseLock(id);
+        throw new Error('রিকোয়েস্ট সংরক্ষণ করা যায়নি — স্টক আগের অবস্থায় ফেরানো হয়েছে, কিছুই পরিবর্তন হয়নি। আবার চেষ্টা করুন।');
+      }
+    }
+    function srAfterAdminAction() {
+      closeModal();
+      if (currentView === 'stockApprovals') { if (state.sr.tab === 'pending') srRefreshAdminTable(true); else srLoadAdminTab(); }
+    }
+
+    /* ---------- qty inputs + live preview inside admin modals ---------- */
+    function srQtyGrid(prefix, values, dealerId) {
+      const ds = (state.dealerStock && state.dealerStock[dealerId]) || null;
+      return `<div class="form-grid cols-2">${FERTILIZERS.map((f, i) => `<div class="field"><label>${esc(f.l)} (কেজি)</label><input type="number" name="${prefix}${i}" min="0" step="0.5" inputmode="decimal" value="${Number(values && values[f.v]) > 0 ? values[f.v] : ''}" placeholder="০"><p class="muted" data-sr-hint="${i}" style="margin:4px 0 0;font-size:11.5px;">${ds ? `ডিলারের মজুদ: ${kgFmt(normalizeStockRow(ds[f.v]).available)} কেজি` : ''}</p></div>`).join('')}</div>`;
+    }
+    async function srWarmStockFor(dealerId) {
+      try {
+        const [central, dealer] = await Promise.all([dbGet('adminStock'), dbGet(`dealerStock/${dealerId}`)]);
+        state.adminStock = central || {}; if (!state.dealerStock) state.dealerStock = {}; state.dealerStock[dealerId] = dealer || {};
+      } catch (e) { /* preview falls back to whatever is loaded; transactions re-check anyway */ }
+    }
+    function srUpdatePreview(form) {
+      const box = document.getElementById('srPreview'); if (!form || !box) return;
+      const id = form.dataset.id, r = srFindRow(id); if (!r) return;
+      const mode = form.dataset.mode;
+      const { items, bad } = srReadQtyInputs(form, 'aq_');
+      const source = mode === 'approve' ? (form.source ? form.source.value : 'direct') : (r.source || 'direct');
+      const old = mode === 'edit' && r.status === 'approved' ? (r.approvedItems || {}) : {};
+      const ds = (state.dealerStock && state.dealerStock[r.dealerId]) || {};
+      const lines = []; let block = bad ? `${bad}: সঠিক পরিমাণ দিন` : '';
+      FERTILIZERS.forEach(f => {
+        if (mode === 'edit' && r.status === 'pending') return;
+        const d = srRound((items[f.v] || 0) - (Number(old[f.v]) || 0));
+        if (!d) return;
+        const dr = normalizeStockRow(ds[f.v]), cr = normalizeAdminStockRow(state.adminStock && state.adminStock[f.v]);
+        const dAfter = srRound(dr.available + d);
+        if (dAfter < 0) block = block || `ডিলারের ${f.v} মজুদ ${kgFmt(dr.available)} কেজি — ${kgFmt(-d)} কেজি কমানো যাবে না`;
+        let c = '';
+        if (source === 'central') { const cAfter = srRound(cr.available - d); if (cAfter < 0) block = block || `কেন্দ্রীয় মজুদে ${f.v} মাত্র ${kgFmt(cr.available)} কেজি`; c = ` · কেন্দ্রীয় মজুদ ${kgFmt(cr.available)} → ${kgFmt(cAfter)}`; }
+        else c = ` · কেন্দ্রীয় গৃহীত/বরাদ্দ ${d > 0 ? '+' : '−'}${kgFmt(Math.abs(d))} (মজুদ অপরিবর্তিত)`;
+        lines.push(`<div>${esc(f.v)}: ডিলারের মজুদ <b>${kgFmt(dr.available)}</b> → <b>${kgFmt(dAfter)}</b> কেজি${c}</div>`);
+      });
+      if (mode === 'approve' && !Object.keys(items).length) block = block || 'অন্তত একটি সারের অনুমোদিত পরিমাণ দিন (না দিতে চাইলে "প্রত্যাখ্যান" করুন)';
+      box.className = 'farmer-status ' + (block ? 'blocked' : 'ok');
+      box.innerHTML = (lines.join('') || (mode === 'edit' && r.status === 'pending' ? 'অপেক্ষমাণ রিকোয়েস্ট — শুধু চাহিদার পরিমাণ বদলাবে, স্টকে কোনো প্রভাব নেই।' : 'স্টকে কোনো পরিবর্তন হবে না।')) + (block ? `<div style="color:var(--danger);font-weight:700;">${esc(block)}</div>` : '');
+      const btn = document.getElementById('srSubmitBtn'); if (btn && !isSubmitting) btn.disabled = !!block;
+    }
+
+    /* ---------- approve ---------- */
+    async function srOpenApprove(id) {
+      if (!srIsAdmin()) { showToast('শুধু Main Admin অনুমোদন দিতে পারেন', 'error'); return; }
+      const r = srFindRow(id); if (!r) { showToast('রিকোয়েস্ট পাওয়া যায়নি', 'error'); return; }
+      if (r.status !== 'pending') { showToast('এই রিকোয়েস্ট আর অপেক্ষমাণ নেই', 'error'); return; }
+      openModal(`
+    <h3>অনুমোদন — ${esc(r.refNo || '')}</h3>
+    <p class="muted" style="margin-top:-6px;margin-bottom:10px;">${esc(r.dealerName || '')} (${esc(r.union || '')}) · আগমন: ${ddmmyyyy(r.arrivalDate)}${r.challanNo ? ` · চালান: ${esc(r.challanNo)}` : ''}${r.note ? `<br>ডিলারের মন্তব্য: ${esc(r.note)}` : ''}</p>
+    <form id="srAdminForm" data-mode="approve" data-id="${esc(r.id)}">
+      <p class="muted" style="margin:0 0 8px;font-size:12.5px;">ডিলারের চাহিদা আগে থেকে বসানো আছে — যাচাই করে প্রয়োজনে পরিমাণ কম/বেশি করুন।</p>
+      ${srQtyGrid('aq_', r.items, r.dealerId)}
+      <div class="field"><label>স্টকের উৎস</label><select name="source"><option value="direct">${esc(SR_SOURCE.direct)}</option><option value="central">${esc(SR_SOURCE.central)}</option></select></div>
+      <div class="field"><label>অফিসের মন্তব্য (ঐচ্ছিক)</label><input type="text" name="adminNote" maxlength="300" placeholder="যেমন: চালান যাচাই করা হয়েছে"></div>
+      <div id="srPreview" class="farmer-status" style="margin:4px 0 14px;">হিসাব হচ্ছে...</div>
+      <button type="submit" class="btn btn-primary" id="srSubmitBtn" style="width:100%;">অনুমোদন দিন ও স্টকে যোগ করুন</button>
+    </form>`);
+      await srWarmStockFor(r.dealerId);
+      const form = document.getElementById('srAdminForm');
+      if (form && form.dataset.id === r.id) { FERTILIZERS.forEach((f, i) => { const h = form.querySelector(`[data-sr-hint="${i}"]`); if (h) h.textContent = `ডিলারের মজুদ: ${kgFmt(normalizeStockRow(state.dealerStock[r.dealerId][f.v]).available)} কেজি · কেন্দ্রীয় মজুদ: ${kgFmt(normalizeAdminStockRow(state.adminStock[f.v]).available)} কেজি`; }); srUpdatePreview(form); }
+    }
+    async function srDoApprove(form) {
+      const id = form.dataset.id;
+      const { items, bad } = srReadQtyInputs(form, 'aq_');
+      const source = form.source.value === 'central' ? 'central' : 'direct';
+      const adminNote = (form.adminNote.value || '').trim().slice(0, 300);
+      if (bad) throw new Error(`${bad}: সঠিক পরিমাণ দিন`);
+      if (!Object.keys(items).length) throw new Error('অন্তত একটি সারের অনুমোদিত পরিমাণ দিন');
+      const rec = await srClaim(id, (cur) => cur.status !== 'pending' ? 'এই রিকোয়েস্ট ইতিমধ্যে নিষ্পত্তি হয়েছে — রিফ্রেশ করুন' : null);
+      let applied;
+      try { applied = await srApplyStock(rec.dealerId, items, source); }
+      catch (e) { await srReleaseLock(id); throw e; }
+      const now = Date.now();
+      const changed = JSON.stringify(srCleanItems(rec.items)) !== JSON.stringify(items);
+      await srFinalizeOrUndo(id, rec, {
+        status: 'approved', approvedItems: items, source, adminNote, approvedAt: now, approvedBy: auth.currentUser.uid, approvedByName: state.user.name,
+        updatedAt: now, version: (Number(rec.version) || 1) + 1,
+        ...srAuditEntry(id, { action: 'APPROVED', items, source, ...(changed ? { before: srCleanItems(rec.items), after: items } : {}), note: adminNote || (changed ? 'চাহিদার চেয়ে ভিন্ন পরিমাণে অনুমোদিত' : '') }),
+      }, applied, items, source);
+      await srWriteLedger(rec, applied, items, source, 'APPROVED', `বরাদ্দ রিকোয়েস্ট ${rec.refNo} অনুমোদিত — আগমন ${ddmmyyyy(rec.arrivalDate)}${rec.challanNo ? `, চালান ${rec.challanNo}` : ''} (${SR_SOURCE_SHORT[source]})${adminNote ? ` · ${adminNote}` : ''}`);
+      writeSystemLog('data_entry', 'stock_request_approved', `${rec.refNo} | ${rec.dealerName} (${rec.dealerId}) | ${srDeltaText(items)} কেজি | ${source}`);
+      return `অনুমোদিত — ${rec.dealerName}-এর স্টকে যোগ হয়েছে: ${srDeltaText(items)} কেজি`;
+    }
+
+    /* ---------- reject ---------- */
+    function srOpenReject(id) {
+      if (!srIsAdmin()) { showToast('শুধু Main Admin প্রত্যাখ্যান করতে পারেন', 'error'); return; }
+      const r = srFindRow(id); if (!r) return;
+      openModal(`
+    <h3>প্রত্যাখ্যান — ${esc(r.refNo || '')}</h3>
+    <p class="muted" style="margin-top:-6px;">${esc(r.dealerName || '')} · চাহিদা:</p>${srItemsHtml(r.items)}
+    <form id="srAdminForm" data-mode="reject" data-id="${esc(r.id)}" style="margin-top:12px;">
+      <div class="field"><label>কারণ (বাধ্যতামূলক — ডিলার দেখতে পাবেন)</label><input type="text" name="reason" required maxlength="300" placeholder="যেমন: চালানের সাথে পরিমাণ মিলেনি"></div>
+      <button type="submit" class="btn btn-danger" id="srSubmitBtn" style="width:100%;">প্রত্যাখ্যান করুন</button>
+    </form>`);
+    }
+    async function srDoReject(form) {
+      const id = form.dataset.id, reason = (form.reason.value || '').trim().slice(0, 300);
+      if (reason.length < 3) throw new Error('প্রত্যাখ্যানের কারণ লিখুন');
+      const rec = await srClaim(id, (cur) => cur.status !== 'pending' ? 'এই রিকোয়েস্ট ইতিমধ্যে নিষ্পত্তি হয়েছে — রিফ্রেশ করুন' : null);
+      const now = Date.now();
+      await srFinalizeOrUndo(id, rec, { status: 'rejected', rejectReason: reason, rejectedAt: now, rejectedBy: auth.currentUser.uid, rejectedByName: state.user.name, updatedAt: now, version: (Number(rec.version) || 1) + 1, ...srAuditEntry(id, { action: 'REJECTED', note: reason }) }, null, {}, 'direct');
+      writeSystemLog('data_entry', 'stock_request_rejected', `${rec.refNo} | ${rec.dealerName} | কারণ: ${reason}`);
+      return 'রিকোয়েস্ট প্রত্যাখ্যাত হয়েছে';
+    }
+
+    /* ---------- edit (pending: requested qty; approved: approved qty with stock correction) ---------- */
+    async function srOpenEdit(id) {
+      if (!srIsAdmin()) { showToast('শুধু Main Admin সংশোধন করতে পারেন', 'error'); return; }
+      const r = srFindRow(id); if (!r) return;
+      if (r.status === 'rejected') { showToast('প্রত্যাখ্যাত রিকোয়েস্ট সংশোধন করা যায় না', 'error'); return; }
+      const isApproved = r.status === 'approved';
+      openModal(`
+    <h3>সংশোধন — ${esc(r.refNo || '')}</h3>
+    <p class="muted" style="margin-top:-6px;margin-bottom:10px;">${esc(r.dealerName || '')} · ${isApproved ? `অনুমোদিত (${esc(SR_SOURCE_SHORT[r.source] || '')}) — পরিমাণ বদলালে পার্থক্যটুকু ডিলারের স্টকে যোগ/বিয়োগ হবে এবং স্টক হিস্টোরিতে সমন্বয় হিসেবে থাকবে। ইতিমধ্যে বিতরণ হয়ে যাওয়া সার কমানো যায় না।` : 'অপেক্ষমাণ — শুধু চাহিদার পরিমাণ সংশোধন হবে।'}</p>
+    <form id="srAdminForm" data-mode="edit" data-id="${esc(r.id)}" data-version="${Number(r.version) || 1}">
+      ${isApproved ? '' : `<div class="form-grid cols-2"><div class="field"><label>আগমনের তারিখ</label><input type="date" name="arrivalDate" value="${esc(r.arrivalDate || '')}" max="${todayStr()}" required></div><div class="field"><label>চালান / মেমো নং</label><input type="text" name="challanNo" maxlength="100" value="${esc(r.challanNo || '')}"></div></div>`}
+      ${srQtyGrid('aq_', isApproved ? r.approvedItems : r.items, r.dealerId)}
+      <div class="field"><label>সংশোধনের কারণ (বাধ্যতামূলক)</label><input type="text" name="reason" required maxlength="300" placeholder="যেমন: চালান পুনঃযাচাই — ২০ কেজি কম এসেছে"></div>
+      <div id="srPreview" class="farmer-status" style="margin:4px 0 14px;">হিসাব হচ্ছে...</div>
+      <button type="submit" class="btn btn-primary" id="srSubmitBtn" style="width:100%;">সংশোধন সংরক্ষণ করুন</button>
+    </form>`);
+      if (isApproved) await srWarmStockFor(r.dealerId);
+      const form = document.getElementById('srAdminForm'); if (form && form.dataset.id === r.id) srUpdatePreview(form);
+    }
+    async function srDoEdit(form) {
+      const id = form.dataset.id, ver = Number(form.dataset.version) || 1;
+      const { items, bad } = srReadQtyInputs(form, 'aq_');
+      const reason = (form.reason.value || '').trim().slice(0, 300);
+      if (bad) throw new Error(`${bad}: সঠিক পরিমাণ দিন`);
+      if (reason.length < 3) throw new Error('সংশোধনের কারণ লিখুন');
+      const rec = await srClaim(id, (cur) => (Number(cur.version) || 1) !== ver ? 'রিকোয়েস্টটি এর মধ্যে পরিবর্তিত হয়েছে — রিফ্রেশ করে আবার চেষ্টা করুন' : (cur.status === 'rejected' ? 'প্রত্যাখ্যাত রিকোয়েস্ট সংশোধন করা যায় না' : null));
+      const now = Date.now(), nextVer = (Number(rec.version) || 1) + 1;
+      if (rec.status === 'pending') {
+        if (!Object.keys(items).length) { await srReleaseLock(id); throw new Error('অন্তত একটি সারের পরিমাণ দিন (পুরো রিকোয়েস্ট বাদ দিতে "মুছুন" ব্যবহার করুন)'); }
+        const arrivalDate = form.arrivalDate ? form.arrivalDate.value : rec.arrivalDate;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(arrivalDate || '') || arrivalDate > todayStr()) { await srReleaseLock(id); throw new Error('সঠিক আগমনের তারিখ দিন'); }
+        const challanNo = form.challanNo ? (form.challanNo.value || '').trim().slice(0, 100) : (rec.challanNo || '');
+        await srFinalizeOrUndo(id, rec, { items, arrivalDate, challanNo, updatedAt: now, version: nextVer, ...srAuditEntry(id, { action: 'EDITED', before: srCleanItems(rec.items), after: items, note: reason }) }, null, {}, 'direct');
+        writeSystemLog('data_entry', 'stock_request_edited', `${rec.refNo} (অপেক্ষমাণ) | ${srDeltaText(Object.fromEntries(FERTILIZERS.map(f => [f.v, (items[f.v] || 0) - (Number(rec.items && rec.items[f.v]) || 0)])))} | কারণ: ${reason}`);
+        return 'অপেক্ষমাণ রিকোয়েস্ট সংশোধিত হয়েছে';
+      }
+      // approved
+      if (!Object.keys(items).length) { await srReleaseLock(id); throw new Error('সব পরিমাণ শূন্য — পুরো অনুমোদন বাতিল করতে "মুছুন" ব্যবহার করুন'); }
+      const old = srCleanItems(rec.approvedItems), deltas = {};
+      FERTILIZERS.forEach(f => { const d = srRound((items[f.v] || 0) - (old[f.v] || 0)); if (d) deltas[f.v] = d; });
+      if (!Object.keys(deltas).length) { await srReleaseLock(id); throw new Error('কোনো পরিমাণ পরিবর্তন করা হয়নি'); }
+      const source = rec.source === 'central' ? 'central' : 'direct';
+      let applied;
+      try { applied = await srApplyStock(rec.dealerId, deltas, source); }
+      catch (e) { await srReleaseLock(id); throw e; }
+      await srFinalizeOrUndo(id, rec, { approvedItems: items, updatedAt: now, version: nextVer, ...srAuditEntry(id, { action: 'EDITED', before: old, after: items, source, note: reason }) }, applied, deltas, source);
+      await srWriteLedger(rec, applied, deltas, source, 'EDITED', `বরাদ্দ রিকোয়েস্ট ${rec.refNo} সংশোধন (${srDeltaText(deltas)} কেজি) — ${reason}`);
+      writeSystemLog('data_entry', 'stock_request_edited', `${rec.refNo} (অনুমোদিত) | ${rec.dealerName} | ${srDeltaText(deltas)} কেজি | কারণ: ${reason}`);
+      return `সংশোধিত — স্টকে সমন্বয়: ${srDeltaText(deltas)} কেজি`;
+    }
+
+    /* ---------- delete ---------- */
+    function srOpenDelete(id) {
+      if (!srIsAdmin()) { showToast('শুধু Main Admin মুছতে পারেন', 'error'); return; }
+      const r = srFindRow(id); if (!r) return;
+      const isApproved = r.status === 'approved';
+      openModal(`
+    <h3>রিকোয়েস্ট মুছুন — ${esc(r.refNo || '')}</h3>
+    <p class="muted" style="margin-top:-6px;">${esc(r.dealerName || '')} · ${esc(SR_STATUS[r.status] || r.status)}</p>
+    ${isApproved ? `<div class="db-error" style="margin:8px 0 12px;"><strong>সতর্কতা:</strong> এটি অনুমোদিত রিকোয়েস্ট। মুছলে অনুমোদিত পরিমাণ ডিলারের স্টক থেকে বিয়োগ হবে (${srItemsHtml(r.approvedItems)}) এবং কেন্দ্রীয় হিসাবও আগের অবস্থায় ফিরবে। ডিলারের কাছে যথেষ্ট মজুদ না থাকলে (ইতিমধ্যে বিতরণ হয়ে গেলে) মোছা যাবে না। স্টক হিস্টোরিতে বিপরীত সমন্বয় হিসেবে স্থায়ীভাবে লেখা থাকবে।</div>` : '<p class="muted">এই রিকোয়েস্টের কোনো স্টক প্রভাব নেই — শুধু রেকর্ড মুছে যাবে (সিস্টেম লগে সংরক্ষিত থাকবে)।</p>'}
+    <form id="srAdminForm" data-mode="delete" data-id="${esc(r.id)}" data-version="${Number(r.version) || 1}">
+      <div class="field"><label>কারণ (বাধ্যতামূলক)</label><input type="text" name="reason" required maxlength="300"></div>
+      <div class="field"><label>নিশ্চিত করতে <b>DELETE</b> লিখুন</label><input type="text" name="confirm" required autocomplete="off"></div>
+      <button type="submit" class="btn btn-danger" id="srSubmitBtn" style="width:100%;">স্থায়ীভাবে মুছুন</button>
+    </form>`);
+    }
+    async function srDoDelete(form) {
+      const id = form.dataset.id, ver = Number(form.dataset.version) || 1;
+      const reason = (form.reason.value || '').trim().slice(0, 300);
+      if (reason.length < 3) throw new Error('মোছার কারণ লিখুন');
+      if ((form.confirm.value || '').trim() !== 'DELETE') throw new Error('নিশ্চিত করতে DELETE লিখুন');
+      const rec = await srClaim(id, (cur) => (Number(cur.version) || 1) !== ver ? 'রিকোয়েস্টটি এর মধ্যে পরিবর্তিত হয়েছে — রিফ্রেশ করে আবার চেষ্টা করুন' : null);
+      let applied = null, deltas = {};
+      const source = rec.source === 'central' ? 'central' : 'direct';
+      if (rec.status === 'approved') {
+        const ap = srCleanItems(rec.approvedItems);
+        Object.keys(ap).forEach(f => { deltas[f] = -ap[f]; });
+        if (Object.keys(deltas).length) {
+          try { applied = await srApplyStock(rec.dealerId, deltas, source); }
+          catch (e) { await srReleaseLock(id); throw e; }
+        }
+      }
+      const snapshot = JSON.stringify({ refNo: rec.refNo, dealerId: rec.dealerId, dealerName: rec.dealerName, status: rec.status, arrivalDate: rec.arrivalDate, challanNo: rec.challanNo, items: rec.items, approvedItems: rec.approvedItems || null, source: rec.source || null }).slice(0, 1500);
+      try { await srRetry(() => remove(ref(db, `stockRequests/${id}`)), 3); }
+      catch (e) {
+        if (applied) {
+          const inv = {}; Object.keys(deltas).forEach(f => { inv[f] = -deltas[f]; });
+          try { await srApplyStock(rec.dealerId, inv, source); } catch (x) { writeSystemLog('error', 'stock_request_undo_failed', `${rec.refNo} | ${(x && x.message) || ''}`); }
+        }
+        await srReleaseLock(id);
+        throw new Error('রিকোয়েস্ট মোছা যায়নি — স্টক আগের অবস্থায় ফেরানো হয়েছে');
+      }
+      if (applied) await srWriteLedger(rec, applied, deltas, source, 'DELETED', `বরাদ্দ রিকোয়েস্ট ${rec.refNo} মুছে ফেলা — অনুমোদিত স্টক বিপরীত সমন্বয় (${srDeltaText(deltas)} কেজি) — ${reason}`);
+      writeSystemLog('data_entry', 'stock_request_deleted', `${rec.refNo} | কারণ: ${reason} | ${snapshot}`);
+      return applied ? `মুছে ফেলা হয়েছে — ডিলারের স্টক থেকে বিয়োগ: ${srDeltaText(deltas)} কেজি` : 'রিকোয়েস্ট মুছে ফেলা হয়েছে';
+    }
+    async function srHandleAdminForm(form) {
+      if (isSubmitting) return;
+      if (!srIsAdmin()) { showToast('শুধু Main Admin এই কাজ করতে পারেন', 'error'); return; }
+      isSubmitting = true;
+      const btn = document.getElementById('srSubmitBtn');
+      const label = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'প্রক্রিয়াধীন...'; }
+      const mode = form.dataset.mode;
+      try {
+        const msg = mode === 'approve' ? await srDoApprove(form) : mode === 'reject' ? await srDoReject(form) : mode === 'edit' ? await srDoEdit(form) : await srDoDelete(form);
+        showToast(msg, 'success');
+        srAfterAdminAction();
+      } catch (e) {
+        showToast((e && e.message) || 'কাজটি সম্পন্ন করা যায়নি', 'error');
+        writeSystemLog('error', `stock_request_${mode}_failed`, `${form.dataset.id} | ${(e && e.message) || 'unknown'}`);
+        if (btn) { btn.disabled = false; btn.textContent = label; }
+      } finally {
+        isSubmitting = false;
+      }
+    }
+
+    /* ---------- CSV (dealer: own; admin/UNO: current filtered list) ---------- */
+    function srCsvRows(rows, withDealer) {
+      return rows.map((r, i) => [
+        i + 1, r.refNo || '', ...(withDealer ? [r.dealerName || '', r.union || ''] : []), csvDate(r.arrivalDate), csvTextGuard(r.challanNo || ''),
+        ...FERTILIZERS.map(f => Number(r.items && r.items[f.v]) || ''),
+        ...FERTILIZERS.map(f => (r.status === 'approved' ? (Number(r.approvedItems && r.approvedItems[f.v]) || '') : '')),
+        srTotal(r.items), r.status === 'approved' ? srTotal(r.approvedItems) : '',
+        SR_STATUS[r.status] || r.status || '', r.status === 'approved' ? (SR_SOURCE_SHORT[r.source] || '') : '',
+        r.createdAt ? new Date(r.createdAt).toLocaleString('en-GB') : '',
+        r.status === 'approved' && r.approvedAt ? new Date(r.approvedAt).toLocaleString('en-GB') : (r.status === 'rejected' && r.rejectedAt ? new Date(r.rejectedAt).toLocaleString('en-GB') : ''),
+        r.status === 'approved' ? (r.approvedByName || '') : (r.status === 'rejected' ? (r.rejectedByName || '') : ''),
+        r.note || '', r.status === 'rejected' ? (r.rejectReason || '') : (r.adminNote || ''), r.requestId || r.id || '',
+      ]);
+    }
+    function srCsvHeaders(withDealer) {
+      return ['#', 'রেফারেন্স', ...(withDealer ? ['ডিলার', 'ইউনিয়ন'] : []), 'আগমনের তারিখ', 'চালান/মেমো নং',
+        ...FERTILIZERS.map(f => `চাহিদা ${f.v} (কেজি)`), ...FERTILIZERS.map(f => `অনুমোদিত ${f.v} (কেজি)`),
+        'মোট চাহিদা (কেজি)', 'মোট অনুমোদিত (কেজি)', 'অবস্থা', 'উৎস', 'রিকোয়েস্টের সময়', 'সিদ্ধান্তের সময়', 'সিদ্ধান্তকারী', 'ডিলারের মন্তব্য', 'অফিসের মন্তব্য/কারণ', 'রিকোয়েস্ট আইডি'];
+    }
+    function srExportMine() {
+      const rows = state.sr.mine || [];
+      if (!rows.length) { showToast('ডাউনলোড করার মতো কোনো রিকোয়েস্ট নেই', 'error'); return; }
+      downloadCSV(`stock_requests_${todayStr()}.csv`, toCSV(srCsvHeaders(false), srCsvRows(rows, false)));
+    }
+    function srExportAdmin() {
+      const rows = srAdminFiltered();
+      if (!rows.length) { showToast('ডাউনলোড করার মতো কোনো রিকোয়েস্ট নেই', 'error'); return; }
+      downloadCSV(`stock_requests_${state.sr.tab}_${todayStr()}.csv`, toCSV(srCsvHeaders(true), srCsvRows(rows, true)));
+    }
+
+    /* ---------- event wiring (self-contained; existing handlers untouched) ---------- */
+    document.getElementById('mainApp').addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-action^="sr-"]'); if (!t) return;
+      const a = t.dataset.action, id = t.dataset.id;
+      if (a === 'sr-view') srOpenDetails(id);
+      else if (a === 'sr-approve') await srOpenApprove(id);
+      else if (a === 'sr-reject') srOpenReject(id);
+      else if (a === 'sr-edit') await srOpenEdit(id);
+      else if (a === 'sr-delete') srOpenDelete(id);
+      else if (a === 'sr-tab') { state.sr.tab = t.dataset.tab; state.sr.limit = SR_PAGE; state.sr.rows = []; await srLoadAdminTab(); }
+      else if (a === 'sr-load-more') { state.sr.limit += SR_PAGE; await srLoadAdminTab(); }
+      else if (a === 'sr-reload') await srLoadAdminTab();
+      else if (a === 'sr-clear-filters') { Object.assign(state.sr, { q: '', union: '', from: '', to: '' }); renderCurrentView(); }
+      else if (a === 'sr-export-mine') srExportMine();
+      else if (a === 'sr-export-admin') srExportAdmin();
+      else if (a === 'sr-open-page') navigateTo(t.dataset.view);
+    });
+    document.getElementById('mainApp').addEventListener('submit', async (e) => {
+      if (e.target && e.target.id === 'srCreateForm') { e.preventDefault(); await srHandleCreate(e.target); }
+    });
+    document.getElementById('mainApp').addEventListener('input', (e) => {
+      if (e.target && e.target.form && e.target.form.id === 'srCreateForm') { srUpdateCreateTotal(e.target.form); return; }
+      const k = e.target && e.target.dataset && e.target.dataset.srFilter;
+      if (k) { state.sr[k] = e.target.value; srRefreshAdminTable(false); }
+    });
+    document.getElementById('mainApp').addEventListener('change', (e) => {
+      const k = e.target && e.target.dataset && e.target.dataset.srFilter;
+      if (k) { state.sr[k] = e.target.value; srRefreshAdminTable(false); }
+    });
+    document.getElementById('modalRoot').addEventListener('input', (e) => { if (e.target.form && e.target.form.id === 'srAdminForm') srUpdatePreview(e.target.form); });
+    document.getElementById('modalRoot').addEventListener('change', (e) => { if (e.target.form && e.target.form.id === 'srAdminForm') srUpdatePreview(e.target.form); });
+    document.getElementById('modalRoot').addEventListener('submit', async (e) => { if (e.target && e.target.id === 'srAdminForm') { e.preventDefault(); await srHandleAdminForm(e.target); } });
+    /* ======================= /V13 সার বরাদ্দ রিকোয়েস্ট ======================= */
 
     /* ---------------- shared filter bar + records (admin) ---------------- */
     // Union → Dealer dependent filter: with a union selected only that union's
@@ -10970,7 +11724,7 @@
       a.todayLedger.forEach(e => {
         const row = ledgerToday[e.fertilizer] || (ledgerToday[e.fertilizer] = { received: 0, distributed: 0, adjusted: 0 });
         const q = Number(e.quantity) || 0;
-        if (e.transactionType === 'STOCK_TRANSFER_IN') row.received += q;
+        if (e.transactionType === 'STOCK_TRANSFER_IN' || e.transactionType === 'STOCK_REQUEST_APPROVED') row.received += q;
         else if (e.transactionType === 'DISTRIBUTION') row.distributed += q;
         else if (e.transactionType === 'STOCK_ADJUSTMENT') row.adjusted += ledgerSignedQty(e);
       });
@@ -11109,7 +11863,7 @@
             rows.filter(e => inRange(e.date)).forEach(e => {
               const c = cell(String(e.date || ''), e.fertilizer);
               const q = Number(e.quantity) || 0;
-              if (e.transactionType === 'STOCK_TRANSFER_IN') c.received += q;
+              if (e.transactionType === 'STOCK_TRANSFER_IN' || e.transactionType === 'STOCK_REQUEST_APPROVED') c.received += q;
               else if (e.transactionType === 'DISTRIBUTION') c.ledDist += q;
               else if (e.transactionType === 'STOCK_ADJUSTMENT') c.adjusted += ledgerSignedQty(e);
               const at = Number(e.createdAt) || 0;
